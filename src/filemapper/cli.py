@@ -25,7 +25,7 @@ from filemapper.models import (
     SourceItem,
     utcnow,
 )
-from filemapper.scanner import scan_profile
+from filemapper.scanner import scan_profile, split_item
 
 app = typer.Typer(help="FileMapper: zero-copy file organization via hardlinks and symlinks.")
 roots_app = typer.Typer(help="Manage source and target root directories.")
@@ -387,6 +387,29 @@ def items_files(
             _emit_json(data)
         else:
             console.print(f"[green]Updated {changed} file(s)[/green] for item {item.id}.")
+
+
+@items_app.command("split")
+def items_split(
+    item_id: int = typer.Argument(..., help="Directory SourceItem ID to split into child items."),
+    as_json: bool = typer.Option(False, "--json", help="Output JSON."),
+) -> None:
+    """Split a collection folder item into individual items for each child entry."""
+    with _session() as session:
+        item = _get_item_or_fail(session, item_id, as_json)
+        prof = session.get(Profile, item.profile_id)
+        if prof is None:
+            _fail(f"Profile {item.profile_id} not found", as_json=as_json)
+        try:
+            children = split_item(session, prof, item)  # type: ignore[arg-type]
+        except ValueError as exc:
+            _fail(str(exc), as_json=as_json)
+            return
+
+        if as_json:
+            _emit_json([{**c.model_dump(), "metadata": c.get_metadata()} for c in children])
+        else:
+            console.print(f"[green]Split into {len(children)} item(s)[/green].")
 
 
 # --- plan / apply / rollback / verify ---

@@ -18,7 +18,7 @@ from filemapper.models import (
     SourceItem,
     TargetMapping,
 )
-from filemapper.scanner import scan_profile
+from filemapper.scanner import scan_profile, split_item
 
 
 def _setup_env(tmp_path: Path, link_mode: LinkMode = LinkMode.HARDLINK):
@@ -184,3 +184,53 @@ def test_conflict_detected_when_target_already_exists(tmp_path: Path):
     ops = plan_item(session, profile, item, persist=False)
     assert len(ops) == 1
     assert ops[0].action == "CONFLICT"
+
+
+def test_split_collection_item_and_rescan_idempotency(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    dst_dir = tmp_path / "dst"
+    src_dir.mkdir()
+    dst_dir.mkdir()
+
+    dickens = src_dir / "Dickens"
+    (dickens / "Great Expectations").mkdir(parents=True)
+    (dickens / "Great Expectations" / "01.mp3").write_bytes(b"ge")
+    (dickens / "Oliver Twist").mkdir(parents=True)
+    (dickens / "Oliver Twist" / "01.mp3").write_bytes(b"ot")
+
+    engine = get_engine(tmp_path / "split.db")
+    with Session(engine) as session:
+        r_src = Root(name="src", path=str(src_dir), root_type=RootType.SOURCE, device_id=os.stat(src_dir).st_dev)
+        r_dst = Root(name="dst", path=str(dst_dir), root_type=RootType.TARGET, device_id=os.stat(dst_dir).st_dev)
+        session.add(r_src)
+        session.add(r_dst)
+        session.commit()
+        session.refresh(r_src)
+        session.refresh(r_dst)
+
+        prof = Profile(
+            name="ab",
+            source_root_id=r_src.id,  # type: ignore[arg-type]
+            target_root_id=r_dst.id,  # type: ignore[arg-type]
+            adapter="audiobook",
+        )
+        session.add(prof)
+        session.commit()
+        session.refresh(prof)
+
+        scan_profile(session, prof)
+        items = session.exec(select(SourceItem)).all()
+        assert len(items) == 1
+        assert items[0].name == "Dickens"
+
+        children = split_item(session, prof, items[0])
+        assert len(children) == 2
+        assert {c.name for c in children} == {"Great Expectations", "Oliver Twist"}
+        assert {c.relative_path for c in children} == {"Dickens/Great Expectations", "Dickens/Oliver Twist"}
+
+        # Re-scanning should keep the 2 split items and NOT recreate "Dickens"
+        res2 = scan_profile(session, prof)
+        assert res2.items_added == 0
+        assert res2.items_updated == 2
+        all_items = session.exec(select(SourceItem)).all()
+        assert len(all_items) == 2

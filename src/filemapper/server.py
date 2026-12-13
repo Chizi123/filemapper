@@ -21,7 +21,7 @@ from filemapper.models import (
     SourceItem,
     utcnow,
 )
-from filemapper.scanner import scan_profile
+from filemapper.scanner import scan_profile, split_item
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -193,5 +193,20 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             if prof is None:
                 raise HTTPException(status_code=404, detail="Profile not found")
             return rollback_item(session, prof, item)
+
+    @app.post("/api/items/{item_id}/split")
+    def api_split_item(item_id: int) -> list[dict[str, Any]]:
+        with _get_session() as session:
+            item = session.get(SourceItem, item_id)
+            if item is None:
+                raise HTTPException(status_code=404, detail=f"Item {item_id} not found")
+            prof = session.get(Profile, item.profile_id)
+            if prof is None:
+                raise HTTPException(status_code=404, detail="Profile not found")
+            try:
+                children = split_item(session, prof, item)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return [{**c.model_dump(), "metadata": c.get_metadata()} for c in children]
 
     return app
