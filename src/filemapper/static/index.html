@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FileMapper — Zero-Copy Organizer</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --surface: #171a23;
+      --surface-2: #1f2430;
+      --border: #2a3040;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --yellow: #d29922;
+      --red: #f85149;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.75rem 1.25rem;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+    header h1 { font-size: 1.05rem; margin: 0; font-weight: 600; }
+    .toolbar { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+    select, input, button {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.4rem 0.65rem;
+      font-size: 0.875rem;
+    }
+    button { cursor: pointer; font-weight: 500; }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: #1f6feb; border-color: #1f6feb; }
+    button.danger { background: #b62324; border-color: #b62324; }
+    main {
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      height: calc(100vh - 56px);
+    }
+    @media (max-width: 860px) {
+      main { grid-template-columns: 1fr; height: auto; }
+    }
+    .sidebar {
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      background: var(--surface);
+    }
+    .item-row {
+      padding: 0.75rem 1rem;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+    }
+    .item-row:hover, .item-row.active { background: var(--surface-2); }
+    .item-name { font-weight: 500; font-size: 0.9rem; word-break: break-word; }
+    .item-meta { display: flex; gap: 0.5rem; margin-top: 0.3rem; font-size: 0.75rem; color: var(--muted); }
+    .badge {
+      padding: 0.1rem 0.45rem;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      border: 1px solid var(--border);
+    }
+    .badge.mapped { color: var(--green); border-color: var(--green); }
+    .badge.staged { color: var(--accent); border-color: var(--accent); }
+    .badge.unmapped { color: var(--yellow); border-color: var(--yellow); }
+    .detail { padding: 1.25rem; overflow-y: auto; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; }
+    label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.78rem; color: var(--muted); }
+    section { margin-bottom: 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    section h2 { margin: 0 0 0.75rem; font-size: 0.95rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    th, td { text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    .op-HARDLINK, .op-SYMLINK_RELATIVE, .op-SYMLINK_ABSOLUTE { color: var(--green); }
+    .op-SKIP { color: var(--muted); }
+    .op-CONFLICT { color: var(--red); }
+    #toast { font-size: 0.82rem; color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>FileMapper</h1>
+    <div class="toolbar">
+      <select id="profileSelect"></select>
+      <select id="statusSelect">
+        <option value="">All statuses</option>
+        <option value="unmapped">Unmapped</option>
+        <option value="staged">Staged</option>
+        <option value="mapped">Mapped</option>
+        <option value="ignored">Ignored</option>
+      </select>
+      <input id="searchInput" type="search" placeholder="Filter items..." />
+      <button id="scanBtn">Scan</button>
+      <button id="verifyBtn">Verify</button>
+      <span id="toast"></span>
+    </div>
+  </header>
+
+  <main>
+    <div class="sidebar" id="itemList"></div>
+    <div class="detail" id="detailPane">
+      <p style="color: var(--muted);">Select an item from the left to inspect metadata, toggle files, preview target paths, and apply links.</p>
+    </div>
+  </main>
+
+  <script>
+    const state = { profiles: [], items: [], selectedId: null };
+    const $ = (id) => document.getElementById(id);
+
+    function toast(msg) {
+      $("toast").textContent = msg;
+      setTimeout(() => { if ($("toast").textContent === msg) $("toast").textContent = ""; }, 4000);
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { "Content-Type": "application/json" },
+        ...opts,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        throw new Error(err.detail || res.statusText);
+      }
+      return res.json();
+    }
+
+    async function loadProfiles() {
+      state.profiles = await api("/api/profiles");
+      const sel = $("profileSelect");
+      sel.innerHTML = state.profiles.map(p => `<option value="${p.name}">${p.name} (${p.adapter})</option>`).join("");
+    }
+
+    async function loadItems() {
+      const params = new URLSearchParams();
+      if ($("profileSelect").value) params.set("profile", $("profileSelect").value);
+      if ($("statusSelect").value) params.set("status", $("statusSelect").value);
+      if ($("searchInput").value.trim()) params.set("search", $("searchInput").value.trim());
+      state.items = await api(`/api/items?${params}`);
+      renderItemList();
+    }
+
+    function renderItemList() {
+      const el = $("itemList");
+      if (!state.items.length) {
+        el.innerHTML = `<div style="padding:1rem;color:var(--muted);">No items match filter.</div>`;
+        return;
+      }
+      el.innerHTML = state.items.map(item => `
+        <div class="item-row ${item.id === state.selectedId ? "active" : ""}" data-id="${item.id}">
+          <div class="item-name">${item.name}</div>
+          <div class="item-meta">
+            <span class="badge ${item.status}">${item.status}</span>
+            <span>conf: ${Number(item.confidence).toFixed(2)}</span>
+          </div>
+        </div>
+      `).join("");
+      el.querySelectorAll(".item-row").forEach(row => {
+        row.onclick = () => selectItem(Number(row.dataset.id));
+      });
+    }
+
+    async function selectItem(id) {
+      state.selectedId = id;
+      renderItemList();
+      const [item, plan] = await Promise.all([
+        api(`/api/items/${id}`),
+        api(`/api/items/${id}/plan`),
+      ]);
+      renderDetail(item, plan.operations);
+    }
+
+    function renderDetail(item, ops) {
+      const m = item.metadata || {};
+      $("detailPane").innerHTML = `
+        <section>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;">
+            <h2 style="margin:0;">#${item.id} — ${item.name}</h2>
+            <div class="toolbar">
+              <button id="saveMetaBtn">Save & Preview</button>
+              <button id="applyBtn" class="primary">Apply Links</button>
+              <button id="rollbackBtn" class="danger">Rollback</button>
+            </div>
+          </div>
+        </section>
+        <section>
+          <h2>Metadata</h2>
+          <div class="grid-2">
+            <label>Author<input id="mAuthor" value="${m.Author || ""}" /></label>
+            <label>Title<input id="mTitle" value="${m.Title || ""}" /></label>
+            <label>Series<input id="mSeries" value="${m.Series || ""}" /></label>
+            <label>Series Index<input id="mSeriesIndex" value="${m.SeriesIndex || ""}" /></label>
+            <label>Year<input id="mYear" value="${m.Year || ""}" /></label>
+          </div>
+        </section>
+        <section>
+          <h2>Dry-Run Target Preview</h2>
+          <table>
+            <thead><tr><th>Action</th><th>Target Relative Path</th><th>Note</th></tr></thead>
+            <tbody>
+              ${ops.map(op => `
+                <tr>
+                  <td class="op-${op.action}">${op.action}</td>
+                  <td><code>${op.target_relative_path}</code></td>
+                  <td>${op.reason || ""}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </section>
+        <section>
+          <h2>Source Files</h2>
+          <table>
+            <thead><tr><th>Include</th><th>Relative Path</th><th>Size</th><th>Inode</th></tr></thead>
+            <tbody>
+              ${item.files.map(f => `
+                <tr>
+                  <td><input type="checkbox" class="file-toggle" data-fid="${f.id}" ${f.included ? "checked" : ""} /></td>
+                  <td>${f.item_relative_path}</td>
+                  <td>${f.size}</td>
+                  <td>${f.inode}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </section>
+      `;
+
+      $("saveMetaBtn").onclick = async () => {
+        const meta = {
+          ...m,
+          Author: $("mAuthor").value.trim(),
+          Title: $("mTitle").value.trim(),
+          Series: $("mSeries").value.trim(),
+          SeriesIndex: $("mSeriesIndex").value.trim(),
+          Year: $("mYear").value.trim(),
+        };
+        Object.keys(meta).forEach(k => { if (!meta[k]) delete meta[k]; });
+        await api(`/api/items/${item.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ metadata: meta }),
+        });
+        toast("Metadata saved");
+        await selectItem(item.id);
+      };
+
+      $("applyBtn").onclick = async () => {
+        const res = await api(`/api/items/${item.id}/apply`, { method: "POST" });
+        toast(`Applied: ${res.applied}, Skipped: ${res.skipped}, Conflicts: ${res.conflicts}`);
+        await loadItems();
+        await selectItem(item.id);
+      };
+
+      $("rollbackBtn").onclick = async () => {
+        const res = await api(`/api/items/${item.id}/rollback`, { method: "POST" });
+        toast(`Rolled back ${res.unlinked} link(s)`);
+        await loadItems();
+        await selectItem(item.id);
+      };
+
+      document.querySelectorAll(".file-toggle").forEach(cb => {
+        cb.onchange = async () => {
+          await api(`/api/items/${item.id}/files/${cb.dataset.fid}`, {
+            method: "PATCH",
+            body: JSON.stringify({ included: cb.checked }),
+          });
+          await selectItem(item.id);
+        };
+      });
+    }
+
+    $("profileSelect").onchange = loadItems;
+    $("statusSelect").onchange = loadItems;
+    $("searchInput").oninput = loadItems;
+    $("scanBtn").onclick = async () => {
+      const p = $("profileSelect").value;
+      if (!p) return;
+      const res = await api(`/api/profiles/${p}/scan`, { method: "POST" });
+      toast(`Scan: +${res.items_added} items`);
+      await loadItems();
+    };
+    $("verifyBtn").onclick = async () => {
+      const p = $("profileSelect").value;
+      if (!p) return;
+      const res = await api(`/api/profiles/${p}/verify`, { method: "POST" });
+      toast(`Verify: ${res.healthy} healthy, ${res.broken} broken`);
+    };
+
+    (async () => {
+      await loadProfiles();
+      await loadItems();
+    })();
+  </script>
+</body>
+</html>
