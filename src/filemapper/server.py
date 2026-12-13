@@ -85,6 +85,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         profile: Optional[str] = Query(default=None),
         status: Optional[ItemStatus] = Query(default=None),
         search: Optional[str] = Query(default=None),
+        min_confidence: Optional[float] = Query(default=None),
         max_confidence: Optional[float] = Query(default=None),
     ) -> list[dict[str, Any]]:
         with _get_session() as session:
@@ -96,6 +97,8 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
                 stmt = stmt.where(SourceItem.profile_id == prof.id)
             if status:
                 stmt = stmt.where(SourceItem.status == status)
+            if min_confidence is not None:
+                stmt = stmt.where(SourceItem.confidence >= min_confidence)
             if max_confidence is not None:
                 stmt = stmt.where(SourceItem.confidence <= max_confidence)
 

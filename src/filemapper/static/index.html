@@ -106,6 +106,12 @@
         <option value="mapped">Mapped</option>
         <option value="ignored">Ignored</option>
       </select>
+      <select id="confSelect">
+        <option value="">All confidence</option>
+        <option value="low">Low (&lt; 0.70)</option>
+        <option value="low_med">Low &amp; Medium (&lt; 0.90)</option>
+        <option value="high">High (&gt;= 0.90)</option>
+      </select>
       <input id="searchInput" type="search" placeholder="Filter items..." />
       <button id="scanBtn">Scan</button>
       <button id="verifyBtn">Verify</button>
@@ -151,6 +157,10 @@
       const params = new URLSearchParams();
       if ($("profileSelect").value) params.set("profile", $("profileSelect").value);
       if ($("statusSelect").value) params.set("status", $("statusSelect").value);
+      const conf = $("confSelect").value;
+      if (conf === "low") params.set("max_confidence", "0.69");
+      else if (conf === "low_med") params.set("max_confidence", "0.89");
+      else if (conf === "high") params.set("min_confidence", "0.90");
       if ($("searchInput").value.trim()) params.set("search", $("searchInput").value.trim());
       state.items = await api(`/api/items?${params}`);
       renderItemList();
@@ -287,6 +297,7 @@
 
     $("profileSelect").onchange = loadItems;
     $("statusSelect").onchange = loadItems;
+    $("confSelect").onchange = loadItems;
     $("searchInput").oninput = loadItems;
     $("scanBtn").onclick = async () => {
       const p = $("profileSelect").value;
