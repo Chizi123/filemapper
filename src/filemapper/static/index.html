@@ -203,8 +203,10 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;">
             <h2 style="margin:0;">#${item.id} — ${item.name}</h2>
             <div class="toolbar">
-              <button id="saveMetaBtn">Save & Preview</button>
+              <button id="lookupBtn">Lookup Book</button>
+              <button id="saveMetaBtn">Save &amp; Preview</button>
               <button id="applyBtn" class="primary">Apply Links</button>
+              <button id="ignoreBtn">${item.status === "ignored" ? "Unignore" : "Ignore"}</button>
               <button id="rollbackBtn" class="danger">Rollback</button>
             </div>
           </div>
@@ -218,6 +220,10 @@
             <label>Series Index<input id="mSeriesIndex" value="${m.SeriesIndex || ""}" /></label>
             <label>Year<input id="mYear" value="${m.Year || ""}" /></label>
           </div>
+        </section>
+        <section id="lookupSection" style="display:none;">
+          <h2>OpenLibrary Matches (click to fill)</h2>
+          <div id="lookupResults"></div>
         </section>
         <section>
           <h2>Dry-Run Target Preview</h2>
@@ -251,6 +257,49 @@
           </table>
         </section>
       `;
+
+      $("lookupBtn").onclick = async () => {
+        const sec = $("lookupSection");
+        const box = $("lookupResults");
+        sec.style.display = "block";
+        box.innerHTML = `<span style="color:var(--muted);">Searching OpenLibrary...</span>`;
+        try {
+          const q = `${$("mTitle").value.trim()} ${$("mAuthor").value.trim()}`.trim();
+          const results = await api(`/api/items/${item.id}/lookup?q=${encodeURIComponent(q)}`);
+          if (!results.length) {
+            box.innerHTML = `<span style="color:var(--muted);">No matches found.</span>`;
+            return;
+          }
+          box.innerHTML = results.map((r, idx) => `
+            <div class="item-row lookup-hit" data-idx="${idx}">
+              <div class="item-name">${r.title || ""}</div>
+              <div class="item-meta"><span>${r.author || "Unknown author"}</span><span>${r.year || ""}</span></div>
+            </div>
+          `).join("");
+          box.querySelectorAll(".lookup-hit").forEach(el => {
+            el.onclick = () => {
+              const hit = results[Number(el.dataset.idx)];
+              if (hit.author) $("mAuthor").value = hit.author;
+              if (hit.title) $("mTitle").value = hit.title;
+              if (hit.year) $("mYear").value = hit.year;
+              toast("Filled from OpenLibrary — click Save & Preview");
+            };
+          });
+        } catch (err) {
+          box.innerHTML = `<span style="color:var(--red);">${err.message}</span>`;
+        }
+      };
+
+      $("ignoreBtn").onclick = async () => {
+        const nextStatus = item.status === "ignored" ? "unmapped" : "ignored";
+        await api(`/api/items/${item.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ status: nextStatus }),
+        });
+        toast(`Marked as ${nextStatus}`);
+        await loadItems();
+        await selectItem(item.id);
+      };
 
       $("saveMetaBtn").onclick = async () => {
         const meta = {

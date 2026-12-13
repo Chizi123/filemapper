@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 
 from filemapper.db import get_engine
 from filemapper.linker import apply_item, plan_item, rollback_item, verify_profile
+from filemapper.lookup import search_openlibrary
 from filemapper.models import (
     ItemStatus,
     LinkMode,
@@ -208,5 +209,21 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             return [{**c.model_dump(), "metadata": c.get_metadata()} for c in children]
+
+    @app.get("/api/items/{item_id}/lookup")
+    def api_lookup_item(
+        item_id: int,
+        q: Optional[str] = Query(default=None),
+    ) -> list[dict[str, Any]]:
+        with _get_session() as session:
+            item = session.get(SourceItem, item_id)
+            if item is None:
+                raise HTTPException(status_code=404, detail=f"Item {item_id} not found")
+            meta = item.get_metadata()
+            query = q or f"{meta.get('Title', item.name)} {meta.get('Author', '')}".strip()
+            try:
+                return search_openlibrary(query)
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"OpenLibrary lookup failed: {exc}") from exc
 
     return app

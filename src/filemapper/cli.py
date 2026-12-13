@@ -15,6 +15,7 @@ from sqlmodel import Session, select
 
 from filemapper.db import get_session
 from filemapper.linker import apply_item, plan_item, rollback_item, verify_profile
+from filemapper.lookup import search_openlibrary
 from filemapper.models import (
     ItemStatus,
     LinkMode,
@@ -410,6 +411,31 @@ def items_split(
             _emit_json([{**c.model_dump(), "metadata": c.get_metadata()} for c in children])
         else:
             console.print(f"[green]Split into {len(children)} item(s)[/green].")
+
+
+@items_app.command("lookup")
+def items_lookup(
+    item_id: int = typer.Argument(..., help="SourceItem ID to search on OpenLibrary."),
+    query: Optional[str] = typer.Option(None, "--query", "-q", help="Custom search query."),
+    as_json: bool = typer.Option(False, "--json", help="Output JSON."),
+) -> None:
+    """Search OpenLibrary for book metadata candidates."""
+    with _session() as session:
+        item = _get_item_or_fail(session, item_id, as_json)
+        meta = item.get_metadata()
+        q = query or f"{meta.get('Title', item.name)} {meta.get('Author', '')}".strip()
+        results = search_openlibrary(q)
+        if as_json:
+            _emit_json({"item_id": item.id, "query": q, "results": results})
+            return
+
+        table = Table(title=f"OpenLibrary Matches for '{q}'")
+        table.add_column("Title")
+        table.add_column("Author")
+        table.add_column("Year")
+        for r in results:
+            table.add_row(str(r.get("title") or ""), str(r.get("author") or ""), str(r.get("year") or ""))
+        console.print(table)
 
 
 # --- plan / apply / rollback / verify ---
