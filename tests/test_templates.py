@@ -86,6 +86,35 @@ def test_render_flattens_disc_subfolders():
         "Tom Wolfe/Bonfire of the Vanities/Part 02 - Bonfire of the Vanities Part 2 01 of 14.mp3"
     )
 
+    # "Part N - subtitle" segments are part dividers too (Sherlock Holmes
+    # pattern); flatten them while preserving the subtitle in the prefix.
+    item, sf = _make_item_and_file(
+        "Study in Scarlet",
+        "Part 1 - Being a Reprint/01 - Mr. Sherlock Holmes.mp3",
+        {"Author": "Arthur Conan Doyle", "Title": "A Study in Scarlet"},
+    )
+    rendered = render_target_path("{Author}/{Title}/{ItemRelativePath}", item, sf)
+    assert rendered == (
+        "Arthur Conan Doyle/A Study in Scarlet/"
+        "Part 01 - Being a Reprint - 01 - Mr. Sherlock Holmes.mp3"
+    )
+
+    # Bare "Disk NN" segments and trailing "(Disk NN)" markers (To Kill a
+    # Mockingbird / Day of the Jackal pattern) flatten like Disc segments.
+    item, sf = _make_item_and_file(
+        "Mockingbird", "Disk 01/1-01 01A.mp3", {"Author": "Harper Lee", "Title": "To Kill a Mockingbird"}
+    )
+    rendered = render_target_path("{Author}/{Title}/{ItemRelativePath}", item, sf)
+    assert rendered == "Harper Lee/To Kill a Mockingbird/Disc 01 - 1-01 01A.mp3"
+
+    item, sf = _make_item_and_file(
+        "Jackal",
+        "The Day Of The Jackal (Disk 04)/track.mp3",
+        {"Author": "Frederick Forsyth", "Title": "The Day Of The Jackal"},
+    )
+    rendered = render_target_path("{Author}/{Title}/{ItemRelativePath}", item, sf)
+    assert rendered == "Frederick Forsyth/The Day Of The Jackal/Disc 04 - track.mp3"
+
 
 def test_render_preserves_non_disc_subfolders_and_flat_files():
     item, sf = _make_item_and_file(
@@ -93,13 +122,6 @@ def test_render_preserves_non_disc_subfolders_and_flat_files():
     )
     rendered = render_target_path("{Author}/{Title}/{ItemRelativePath}", item, sf)
     assert rendered == "A/T/Extras/Bonus Track.mp3"
-
-    # A "Part ..." segment that is not a bare part number is a real subfolder.
-    item, sf = _make_item_and_file(
-        "X", "Part 1 - Being a Reprint/file.mp3", {"Author": "A", "Title": "T"}
-    )
-    rendered = render_target_path("{Author}/{Title}/{ItemRelativePath}", item, sf)
-    assert rendered == "A/T/Part 1 - Being a Reprint/file.mp3"
 
     item, sf = _make_item_and_file("X", "01.mp3", {"Author": "A", "Title": "T"})
     rendered = render_target_path("{Author}/{Title}/{ItemRelativePath}", item, sf)

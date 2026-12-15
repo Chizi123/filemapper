@@ -26,10 +26,12 @@ def sanitize_relative_path(rel_path: str) -> str:
     return "/".join(p for p in parts if p)
 
 
-# A trailing "(Disc 01)" / "Disc 1" marker, or a bare "CD1" / "Part 01" segment.
-_DISC_TRAILING_RE = re.compile(r"(?:^|\s)\(?Disc\s*(\d{1,3})\)?\s*$", re.IGNORECASE)
+# A trailing "(Disc 01)" / "Disk 1" marker, or a bare "CD1" / "Part 01" segment.
+# "Part 01 - A Subtitle" segments are also part dividers (Sherlock Holmes
+# pattern), so the part regex captures an optional "- subtitle" suffix.
+_DISC_TRAILING_RE = re.compile(r"(?:^|\s)\(?(?:Disc|Disk)\s*(\d{1,3})\)?\s*$", re.IGNORECASE)
 _CD_SEGMENT_RE = re.compile(r"^CD\s*(\d{1,3})$", re.IGNORECASE)
-_PART_SEGMENT_RE = re.compile(r"^Part\s*(\d{1,3})$", re.IGNORECASE)
+_PART_SEGMENT_RE = re.compile(r"^Part\s*(\d{1,3})(?:\s*-\s*(.+))?$", re.IGNORECASE)
 
 
 def _flatten_disc_segments(rel_posix: str) -> str:
@@ -51,7 +53,10 @@ def _flatten_disc_segments(rel_posix: str) -> str:
         part_m = _PART_SEGMENT_RE.match(seg)
         m = _DISC_TRAILING_RE.search(seg) or _CD_SEGMENT_RE.match(seg)
         if part_m:
-            prefixes.append(f"Part {int(part_m.group(1)):02d}")
+            prefix = f"Part {int(part_m.group(1)):02d}"
+            if part_m.group(2):
+                prefix += f" - {part_m.group(2).strip()}"
+            prefixes.append(prefix)
         elif m:
             prefixes.append(f"Disc {int(m.group(1)):02d}")
         else:
