@@ -26,9 +26,10 @@ def sanitize_relative_path(rel_path: str) -> str:
     return "/".join(p for p in parts if p)
 
 
-# A trailing "(Disc 01)" / "Disc 1" marker, or a bare "CD1"-style segment.
+# A trailing "(Disc 01)" / "Disc 1" marker, or a bare "CD1" / "Part 01" segment.
 _DISC_TRAILING_RE = re.compile(r"(?:^|\s)\(?Disc\s*(\d{1,3})\)?\s*$", re.IGNORECASE)
 _CD_SEGMENT_RE = re.compile(r"^CD\s*(\d{1,3})$", re.IGNORECASE)
+_PART_SEGMENT_RE = re.compile(r"^Part\s*(\d{1,3})$", re.IGNORECASE)
 
 
 def _flatten_disc_segments(rel_posix: str) -> str:
@@ -37,8 +38,9 @@ def _flatten_disc_segments(rel_posix: str) -> str:
     Multi-disc releases arrive as ``... (Disc 01)/Track 01.mp3`` etc. Left as
     subfolders, players like Audiobookshelf scan each disc folder as a separate
     book when the book folder holds only subfolders. Flattening the disc marker
-    into the filename (``Disc 01 - Track 01.mp3``) keeps one item while
-    preserving disc/track order. Non-disc subfolders are untouched.
+    into the filename (``Disc 01 - Track 01.mp3``; likewise bare ``Part 01``
+    segments become ``Part 01 - ...``) keeps one item while preserving
+    disc/track order. Non-disc subfolders are untouched.
     """
     parts = [p for p in rel_posix.split("/") if p]
     if len(parts) < 2:
@@ -46,8 +48,11 @@ def _flatten_disc_segments(rel_posix: str) -> str:
     prefixes: list[str] = []
     kept: list[str] = []
     for seg in parts[:-1]:
+        part_m = _PART_SEGMENT_RE.match(seg)
         m = _DISC_TRAILING_RE.search(seg) or _CD_SEGMENT_RE.match(seg)
-        if m:
+        if part_m:
+            prefixes.append(f"Part {int(part_m.group(1)):02d}")
+        elif m:
             prefixes.append(f"Disc {int(m.group(1)):02d}")
         else:
             kept.append(seg)

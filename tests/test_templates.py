@@ -75,6 +75,17 @@ def test_render_flattens_disc_subfolders():
     rendered = render_target_path("{Author}/{Title}/{ItemRelativePath}", item, sf)
     assert rendered == "A/T/Disc 02 - track.mp3"
 
+    # Bare "Part NN" segments (Bonfire of the Vanities pattern)
+    item, sf = _make_item_and_file(
+        "Bonfire",
+        "Part 02/Bonfire of the Vanities Part 2 01 of 14.mp3",
+        {"Author": "Tom Wolfe", "Title": "Bonfire of the Vanities"},
+    )
+    rendered = render_target_path("{Author}/{Title}/{ItemRelativePath}", item, sf)
+    assert rendered == (
+        "Tom Wolfe/Bonfire of the Vanities/Part 02 - Bonfire of the Vanities Part 2 01 of 14.mp3"
+    )
+
 
 def test_render_preserves_non_disc_subfolders_and_flat_files():
     item, sf = _make_item_and_file(
@@ -82,6 +93,13 @@ def test_render_preserves_non_disc_subfolders_and_flat_files():
     )
     rendered = render_target_path("{Author}/{Title}/{ItemRelativePath}", item, sf)
     assert rendered == "A/T/Extras/Bonus Track.mp3"
+
+    # A "Part ..." segment that is not a bare part number is a real subfolder.
+    item, sf = _make_item_and_file(
+        "X", "Part 1 - Being a Reprint/file.mp3", {"Author": "A", "Title": "T"}
+    )
+    rendered = render_target_path("{Author}/{Title}/{ItemRelativePath}", item, sf)
+    assert rendered == "A/T/Part 1 - Being a Reprint/file.mp3"
 
     item, sf = _make_item_and_file("X", "01.mp3", {"Author": "A", "Title": "T"})
     rendered = render_target_path("{Author}/{Title}/{ItemRelativePath}", item, sf)
