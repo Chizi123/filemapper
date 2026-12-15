@@ -26,6 +26,37 @@ def sanitize_relative_path(rel_path: str) -> str:
     return "/".join(p for p in parts if p)
 
 
+# A trailing "(Disc 01)" / "Disc 1" marker, or a bare "CD1"-style segment.
+_DISC_TRAILING_RE = re.compile(r"(?:^|\s)\(?Disc\s*(\d{1,3})\)?\s*$", re.IGNORECASE)
+_CD_SEGMENT_RE = re.compile(r"^CD\s*(\d{1,3})$", re.IGNORECASE)
+
+
+def _flatten_disc_segments(rel_posix: str) -> str:
+    """Collapse disc subfolders into filename prefixes.
+
+    Multi-disc releases arrive as ``... (Disc 01)/Track 01.mp3`` etc. Left as
+    subfolders, players like Audiobookshelf scan each disc folder as a separate
+    book when the book folder holds only subfolders. Flattening the disc marker
+    into the filename (``Disc 01 - Track 01.mp3``) keeps one item while
+    preserving disc/track order. Non-disc subfolders are untouched.
+    """
+    parts = [p for p in rel_posix.split("/") if p]
+    if len(parts) < 2:
+        return rel_posix
+    prefixes: list[str] = []
+    kept: list[str] = []
+    for seg in parts[:-1]:
+        m = _DISC_TRAILING_RE.search(seg) or _CD_SEGMENT_RE.match(seg)
+        if m:
+            prefixes.append(f"Disc {int(m.group(1)):02d}")
+        else:
+            kept.append(seg)
+    if not prefixes:
+        return rel_posix
+    filename = " - ".join(prefixes + [parts[-1]])
+    return "/".join(kept + [filename])
+
+
 class _SafeDict(dict):
     def __missing__(self, key: str) -> str:
         return ""
@@ -36,7 +67,7 @@ def render_target_path(template: str, item: SourceItem, source_file: SourceFile)
     item_rel = Path(source_file.item_relative_path)
     context: dict[str, str] = {
         "ItemName": sanitize_segment(item.name),
-        "ItemRelativePath": sanitize_relative_path(source_file.item_relative_path),
+        "ItemRelativePath": _flatten_disc_segments(sanitize_relative_path(source_file.item_relative_path)),
         "Filename": sanitize_segment(item_rel.name),
         "Stem": sanitize_segment(item_rel.stem),
         "Ext": item_rel.suffix.lstrip("."),
