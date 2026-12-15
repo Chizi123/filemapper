@@ -6,7 +6,14 @@ from pathlib import Path
 from sqlmodel import Session, select
 
 from filemapper.db import get_engine
-from filemapper.linker import apply_item, plan_item, relink_changed_items, rollback_item, verify_profile
+from filemapper.linker import (
+    apply_item,
+    plan_item,
+    prune_stale_links,
+    relink_changed_items,
+    rollback_item,
+    verify_profile,
+)
 from filemapper.models import (
     ItemStatus,
     LinkMode,
@@ -316,3 +323,58 @@ def test_relink_moves_item_after_metadata_fix(tmp_path: Path):
     again = relink_changed_items(session, profile)
     assert again["relinked"] == 0
     assert again["unchanged"] == again["checked"]
+
+
+def test_prune_removes_only_stale_links(tmp_path: Path):
+    session, profile, src_dir, dst_dir = _setup_env(tmp_path, LinkMode.HARDLINK)
+    scan_profile(session, profile)
+
+    item = session.exec(select(SourceItem).where(SourceItem.is_dir == True)).first()  # noqa: E712
+    assert item is not None
+    apply_item(session, profile, item)
+    kept_rels = sorted(
+        m.target_relative_path
+        for m in session.exec(
+            select(TargetMapping).where(TargetMapping.status == MappingStatus.APPLIED)
+        ).all()
+    )
+    assert len(kept_rels) == 2
+    kept = dst_dir / kept_rels[0]
+    kept2 = dst_dir / kept_rels[1]
+    assert kept.exists() and kept2.exists()
+
+    # Plant stale artifacts of every flavour: orphan hardlink, stray symlink,
+    # a stale file nested in otherwise-kept dirs, and empty dirs.
+    stale_dir = dst_dir / "Read by Nigel Planer/old"
+    stale_dir.mkdir(parents=True)
+    (stale_dir / "track01.mp3").write_bytes(b"orphan")
+    (kept.parent / "stale.mp3").write_bytes(b"stale")
+    os.symlink("../../source", dst_dir / "Read by Nigel Planer/stale-link")
+    (dst_dir / "EmptyDir").mkdir()
+
+    dry = prune_stale_links(session, profile, dry_run=True)
+    assert dry["removed"] == 0
+    assert dry["kept_files"] == 2
+    assert set(dry["stale_links"]) == {
+        (kept.parent / "stale.mp3").relative_to(dst_dir).as_posix(),
+        "Read by Nigel Planer/old/track01.mp3",
+        "Read by Nigel Planer/stale-link",
+    }
+    # Dry-run touches nothing.
+    assert (stale_dir / "track01.mp3").exists()
+    assert (dst_dir / "EmptyDir").exists()
+
+    res = prune_stale_links(session, profile)
+    assert res["removed"] == 3
+    assert res["errors"] == []
+    assert kept.exists()
+    assert kept2.exists()
+    assert not (dst_dir / "Read by Nigel Planer").exists()  # stale + emptied, pruned
+    assert not (dst_dir / "EmptyDir").exists()  # pre-existing empty, pruned
+    assert dst_dir.exists()  # root itself is never pruned
+
+    # Second run is a no-op.
+    again = prune_stale_links(session, profile)
+    assert again["removed"] == 0
+    assert again["stale_links"] == []
+    assert again["kept_files"] == 2

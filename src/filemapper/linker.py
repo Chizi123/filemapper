@@ -439,6 +439,148 @@ def relink_changed_items(session: Session, profile: Profile, dry_run: bool = Fal
     }
 
 
+def prune_stale_links(session: Session, profile: Profile, dry_run: bool = False) -> dict:
+    """Remove untracked files/symlinks under the target root.
+
+    The keep-set is exactly the profile's APPLIED mapping paths. Anything on
+    disk under the target root that is not in that set is stale — e.g. orphaned
+    links from an older metadata state, or files placed there outside
+    filemapper's control — and is unlinked. Empty directories left behind (and
+    pre-existing empty directories) are pruned bottom-up, never the root itself.
+
+    Use ``dry_run=True`` to report what would be removed without touching disk.
+    Pair with ``verify_profile``: prune makes the on-disk tree match the DB,
+    verify makes the DB match the on-disk tree.
+    """
+    _, dst_root = _get_roots(session, profile)
+    dst_root_path = Path(dst_root.path)
+
+    keep = {
+        m.target_relative_path
+        for m in session.exec(
+            select(TargetMapping).where(
+                TargetMapping.profile_id == profile.id,
+                TargetMapping.status == MappingStatus.APPLIED,
+            )
+        ).all()
+    }
+
+    stale: list[str] = []
+    errors: list[dict] = []
+    kept_files = 0
+    removed = 0
+    pruned_dirs = 0
+
+    if not dst_root_path.is_dir():
+        return {
+            "profile": profile.name,
+            "dry_run": dry_run,
+            "target_root": str(dst_root_path),
+            "tracked_applied": len(keep),
+            "kept_files": 0,
+            "removed": 0,
+            "pruned_dirs": 0,
+            "stale_links": stale,
+            "errors": [{"path": str(dst_root_path), "error": "Target root does not exist"}],
+        }
+
+    def _on_walk_error(exc: OSError) -> None:
+        errors.append({"path": str(getattr(exc, "filename", "") or ""), "error": str(exc)})
+
+    for dirpath, dirnames, filenames in os.walk(
+        dst_root_path, topdown=True, onerror=_on_walk_error, followlinks=False
+    ):
+        # Symlinks to directories are file-like entries, not directories to descend into.
+        entries = list(filenames)
+        for d in list(dirnames):
+            if (Path(dirpath) / d).is_symlink():
+                entries.append(d)
+                dirnames.remove(d)
+
+        for name in entries:
+            fpath = Path(dirpath) / name
+            rel = fpath.relative_to(dst_root_path).as_posix()
+            if rel in keep:
+                kept_files += 1
+                continue
+            stale.append(rel)
+            if dry_run:
+                continue
+            try:
+                fpath.unlink()
+                removed += 1
+                # Empty-dir pruning is deferred to the bottom-up sweep below so
+                # the walk never chases into a directory it just removed.
+            except OSError as exc:
+                errors.append({"path": rel, "error": str(exc)})
+
+    if dry_run:
+        # Estimate dirs that would be pruned: those whose every entry is a
+        # stale file/symlink or itself a prunable directory.
+        stale_set = set(stale)
+
+        def _would_prune(dir_path: Path) -> bool:
+            try:
+                children = list(dir_path.iterdir())
+            except OSError:
+                return False
+            for child in children:
+                try:
+                    is_real_dir = child.is_dir() and not child.is_symlink()
+                except OSError:
+                    return False  # unreadable entry: assume it must stay
+                if is_real_dir:
+                    if not _would_prune(child):
+                        return False
+                elif child.relative_to(dst_root_path).as_posix() not in stale_set:
+                    return False
+            return True
+
+        pruned_dirs = sum(
+            1
+            for dirpath, dirnames, _ in os.walk(dst_root_path, followlinks=False)
+            for d in dirnames
+            if not (Path(dirpath) / d).is_symlink() and _would_prune(Path(dirpath) / d)
+        )
+    else:
+        # Sweep any remaining empty dirs (pre-existing empties, or dirs whose
+        # only contents were failed removals handled above).
+        for dirpath, dirnames, _ in os.walk(dst_root_path, topdown=False, followlinks=False):
+            for d in dirnames:
+                dpath = Path(dirpath) / d
+                if dpath.is_symlink():
+                    continue
+                try:
+                    dpath.rmdir()
+                    pruned_dirs += 1
+                except OSError:
+                    pass  # not empty (or not removable) — leave it
+
+        session.add(
+            Job(
+                job_type="prune",
+                profile_id=profile.id,
+                status="completed_with_errors" if errors else "completed",
+                summary_json=json.dumps(
+                    {"removed": removed, "pruned_dirs": pruned_dirs, "kept_files": kept_files, "errors": len(errors)}
+                ),
+            )
+        )
+        session.commit()
+
+    return {
+        "profile": profile.name,
+        "dry_run": dry_run,
+        "target_root": str(dst_root_path),
+        "tracked_applied": len(keep),
+        "kept_files": kept_files,
+        "removed": removed,
+        "pruned_dirs": pruned_dirs,
+        "stale_links": stale,
+        "errors": errors,
+    }
+
+
 def verify_profile(session: Session, profile: Profile) -> dict:
     """Verify all applied mappings for a profile and mark broken links."""
     src_root, dst_root = _get_roots(session, profile)

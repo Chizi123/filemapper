@@ -14,7 +14,14 @@ from rich.table import Table
 from sqlmodel import Session, select
 
 from filemapper.db import get_session
-from filemapper.linker import apply_item, plan_item, relink_changed_items, rollback_item, verify_profile
+from filemapper.linker import (
+    apply_item,
+    plan_item,
+    prune_stale_links,
+    relink_changed_items,
+    rollback_item,
+    verify_profile,
+)
 from filemapper.lookup import search_openlibrary
 from filemapper.models import (
     ItemStatus,
@@ -587,6 +594,33 @@ def remap_cmd(
                 f"[bold]{verb} '{res['profile']}':[/bold] checked={res['checked']}, "
                 f"unchanged={res['unchanged']}, relinked={res['relinked']}, conflicts={res['conflicts']}"
             )
+
+
+@app.command("prune")
+def prune_cmd(
+    profile_name: str = typer.Argument(..., help="Profile name to prune stale target links from."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report stale links without removing anything."),
+    as_json: bool = typer.Option(False, "--json", help="Output JSON."),
+) -> None:
+    """Remove files/symlinks under the target root that no APPLIED mapping tracks."""
+    with _session() as session:
+        prof = _get_profile_or_fail(session, profile_name, as_json)
+        res = prune_stale_links(session, prof, dry_run=dry_run)
+        if as_json:
+            _emit_json(res)
+        else:
+            verb = "Would prune" if dry_run else "Pruned"
+            removed_shown = len(res["stale_links"]) if dry_run else res["removed"]
+            console.print(
+                f"[bold]{verb} '{res['profile']}':[/bold] kept={res['kept_files']}, "
+                f"removed={removed_shown}, pruned_dirs={res['pruned_dirs']}, errors={len(res['errors'])}"
+            )
+            for rel in res["stale_links"][:20]:
+                console.print(f"  [yellow]{'would remove' if dry_run else 'removed'}[/yellow] {rel}")
+            if len(res["stale_links"]) > 20:
+                console.print(f"  ... and {len(res['stale_links']) - 20} more (use --json for the full list)")
+            for err in res["errors"]:
+                err_console.print(f"[red]error[/red] {err.get('path', '')}: {err.get('error', '')}")
 
 
 @app.command("serve")
