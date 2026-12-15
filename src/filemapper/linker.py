@@ -355,6 +355,90 @@ def rollback_item(session: Session, profile: Profile, item: SourceItem) -> dict:
     }
 
 
+def relink_changed_items(session: Session, profile: Profile, dry_run: bool = False) -> dict:
+    """Move links for MAPPED items whose rendered target paths have changed.
+
+    This is the general bridge between metadata corrections and the filesystem:
+    after an agent fixes tags (`items update`) or the adapter improves
+    (`scan --force`), an item's template-rendered paths may differ from the
+    applied mappings. Such items are rolled back and re-applied so the target
+    tree matches current metadata. Items whose paths are unchanged are skipped.
+    """
+    items = session.exec(
+        select(SourceItem).where(
+            SourceItem.profile_id == profile.id,
+            SourceItem.status == ItemStatus.MAPPED,
+        )
+    ).all()
+
+    checked = 0
+    unchanged = 0
+    relinked = 0
+    conflicts = 0
+    details: list[dict] = []
+
+    for item in items:
+        checked += 1
+        files = session.exec(
+            select(SourceFile).where(
+                SourceFile.item_id == item.id, SourceFile.included == True  # noqa: E712
+            )
+        ).all()
+        desired = {sf.id: render_target_path(profile.naming_template, item, sf) for sf in files}
+        file_ids = [f.id for f in files if f.id is not None]
+        stored: dict[int, str] = {}
+        if file_ids:
+            mappings = session.exec(
+                select(TargetMapping).where(
+                    TargetMapping.profile_id == profile.id,
+                    TargetMapping.source_file_id.in_(file_ids),  # type: ignore[arg-type]
+                    TargetMapping.status == MappingStatus.APPLIED,
+                )
+            ).all()
+            stored = {m.source_file_id: m.target_relative_path for m in mappings}
+
+        if desired == stored:
+            unchanged += 1
+            continue
+
+        changed_paths = [
+            {"source_file_id": fid, "from": stored.get(fid), "to": path}
+            for fid, path in desired.items()
+            if stored.get(fid) != path
+        ]
+        if dry_run:
+            details.append(
+                {"item_id": item.id, "item_name": item.name, "action": "would_relink", "changes": changed_paths}
+            )
+            continue
+
+        rollback_item(session, profile, item)
+        session.refresh(item)
+        res = apply_item(session, profile, item)
+        relinked += 1
+        conflicts += res["conflicts"]
+        details.append(
+            {
+                "item_id": item.id,
+                "item_name": item.name,
+                "action": "relinked",
+                "applied": res["applied"],
+                "conflicts": res["conflicts"],
+                "changes": changed_paths,
+            }
+        )
+
+    return {
+        "profile": profile.name,
+        "dry_run": dry_run,
+        "checked": checked,
+        "unchanged": unchanged,
+        "relinked": relinked,
+        "conflicts": conflicts,
+        "items": details,
+    }
+
+
 def verify_profile(session: Session, profile: Profile) -> dict:
     """Verify all applied mappings for a profile and mark broken links."""
     src_root, dst_root = _get_roots(session, profile)

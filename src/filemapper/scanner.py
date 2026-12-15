@@ -306,3 +306,96 @@ def scan_profile(session: Session, profile: Profile) -> ScanResult:
     session.add(job)
     session.commit()
     return result
+
+
+def _discover_files(entry: Path) -> list[Path]:
+    """List all files under a scan entry (the file itself, or everything beneath it)."""
+    if entry.is_file():
+        return [entry]
+    discovered: list[Path] = []
+    if entry.is_dir():
+        for dirpath, dirnames, filenames in os.walk(entry, followlinks=False):
+            dirnames.sort()
+            filenames.sort()
+            for fname in filenames:
+                fpath = Path(dirpath) / fname
+                if fpath.is_file():
+                    discovered.append(fpath)
+    return discovered
+
+
+def refresh_profile_metadata(session: Session, profile: Profile, dry_run: bool = False) -> dict:
+    """Re-extract metadata for all items in a profile and merge conservatively.
+
+    Unlike a rescan (which never touches existing metadata), refresh re-runs the
+    profile's adapter and merges the result through the adapter's optional
+    ``merge_metadata(old, new)`` hook. Adapters without the hook keep existing
+    values and only fill gaps. This makes improved adapters (or agent tagging)
+    safe to apply over curated libraries: known-bad values are repaired, good
+    values are preserved. Pair with ``relink_changed_items`` to move files.
+    """
+    source_root = session.get(Root, profile.source_root_id)
+    if source_root is None:
+        raise ValueError(f"Source root {profile.source_root_id} not found")
+    root_path = Path(source_root.path)
+    adapter = get_adapter(profile.adapter)
+    merge_fn = getattr(adapter, "merge_metadata", None)
+
+    items = session.exec(
+        select(SourceItem).where(SourceItem.profile_id == profile.id).order_by(SourceItem.id)
+    ).all()
+
+    checked = 0
+    changed = 0
+    skipped_missing = 0
+    details: list[dict] = []
+
+    for item in items:
+        entry = root_path / item.relative_path
+        if not entry.exists():
+            skipped_missing += 1
+            continue
+        checked += 1
+        old_meta = item.get_metadata()
+        res = adapter.extract(entry, _discover_files(entry))  # type: ignore[attr-defined]
+
+        if merge_fn is not None:
+            merged = merge_fn(old_meta, res.metadata)
+        else:
+            merged = dict(old_meta)
+            for key, val in res.metadata.items():
+                if key not in merged or merged[key] in (None, ""):
+                    merged[key] = val
+
+        if merged != old_meta:
+            changed += 1
+            details.append(
+                {"item_id": item.id, "item_name": item.name, "before": old_meta, "after": merged}
+            )
+            if not dry_run:
+                item.set_metadata(merged)
+                item.confidence = res.confidence
+                item.updated_at = utcnow()
+                session.add(item)
+
+    if not dry_run:
+        session.add(
+            Job(
+                job_type="refresh",
+                profile_id=profile.id,
+                status="completed",
+                summary_json=json.dumps(
+                    {"checked": checked, "changed": changed, "skipped_missing": skipped_missing}
+                ),
+            )
+        )
+        session.commit()
+
+    return {
+        "profile": profile.name,
+        "dry_run": dry_run,
+        "checked": checked,
+        "changed": changed,
+        "skipped_missing": skipped_missing,
+        "items": details,
+    }

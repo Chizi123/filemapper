@@ -6,7 +6,7 @@ from pathlib import Path
 from sqlmodel import Session, select
 
 from filemapper.db import get_engine
-from filemapper.linker import apply_item, plan_item, rollback_item, verify_profile
+from filemapper.linker import apply_item, plan_item, relink_changed_items, rollback_item, verify_profile
 from filemapper.models import (
     ItemStatus,
     LinkMode,
@@ -281,3 +281,38 @@ def test_split_collection_item_and_rescan_idempotency(tmp_path: Path):
         assert res2.items_updated == 2
         all_items = session.exec(select(SourceItem)).all()
         assert len(all_items) == 2
+
+
+def test_relink_moves_item_after_metadata_fix(tmp_path: Path):
+    session, profile, src_dir, dst_dir = _setup_env(tmp_path, LinkMode.HARDLINK)
+    scan_profile(session, profile)
+
+    item = session.exec(select(SourceItem).where(SourceItem.is_dir == True)).first()  # noqa: E712
+    assert item is not None
+    # Simulate the old narrator-as-author ingestion.
+    item.set_metadata({"Author": "Read by Nigel Planer", "Title": "DW04 MORT by Terry Pratchett"})
+    session.add(item)
+    session.commit()
+    apply_item(session, profile, item)
+    assert (dst_dir / "Read by Nigel Planer/DW04 MORT by Terry Pratchett/track01.mp3").exists()
+
+    # Agent fixes the tags; remap should move the links to the corrected paths.
+    item.set_metadata({"Author": "Terry Pratchett", "Title": "Mort"})
+    session.add(item)
+    session.commit()
+
+    dry = relink_changed_items(session, profile, dry_run=True)
+    assert dry["relinked"] == 0
+    assert dry["items"][0]["action"] == "would_relink"
+
+    res = relink_changed_items(session, profile)
+    assert res["relinked"] == 1
+    assert res["conflicts"] == 0
+    assert (dst_dir / "Terry Pratchett/Mort/track01.mp3").exists()
+    assert not (dst_dir / "Read by Nigel Planer").exists()  # pruned after rollback
+    assert item.status == ItemStatus.MAPPED
+
+    # Second run is a no-op.
+    again = relink_changed_items(session, profile)
+    assert again["relinked"] == 0
+    assert again["unchanged"] == again["checked"]

@@ -14,7 +14,7 @@ from rich.table import Table
 from sqlmodel import Session, select
 
 from filemapper.db import get_session
-from filemapper.linker import apply_item, plan_item, rollback_item, verify_profile
+from filemapper.linker import apply_item, plan_item, relink_changed_items, rollback_item, verify_profile
 from filemapper.lookup import search_openlibrary
 from filemapper.models import (
     ItemStatus,
@@ -26,7 +26,7 @@ from filemapper.models import (
     SourceItem,
     utcnow,
 )
-from filemapper.scanner import scan_profile, split_item
+from filemapper.scanner import refresh_profile_metadata, scan_profile, split_item
 
 app = typer.Typer(help="FileMapper: zero-copy file organization via hardlinks and symlinks.")
 roots_app = typer.Typer(help="Manage source and target root directories.")
@@ -546,6 +546,46 @@ def verify_cmd(
         else:
             console.print(
                 f"[bold]Verify '{res['profile']}':[/bold] healthy={res['healthy']}, broken={res['broken']}"
+            )
+
+
+@app.command("refresh")
+def refresh_cmd(
+    profile_name: str = typer.Argument(..., help="Profile name to refresh."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report metadata changes without saving."),
+    as_json: bool = typer.Option(False, "--json", help="Output JSON."),
+) -> None:
+    """Re-extract metadata for all items, merging conservatively (repairs known-bad values, preserves curated ones)."""
+    with _session() as session:
+        prof = _get_profile_or_fail(session, profile_name, as_json)
+        res = refresh_profile_metadata(session, prof, dry_run=dry_run)
+        if as_json:
+            _emit_json(res)
+        else:
+            verb = "Would refresh" if dry_run else "Refreshed"
+            console.print(
+                f"[bold]{verb} '{res['profile']}':[/bold] checked={res['checked']}, "
+                f"changed={res['changed']}, skipped_missing={res['skipped_missing']}"
+            )
+
+
+@app.command("remap")
+def remap_cmd(
+    profile_name: str = typer.Argument(..., help="Profile name to relink."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report items that would be relinked without touching disk."),
+    as_json: bool = typer.Option(False, "--json", help="Output JSON."),
+) -> None:
+    """Rollback+reapply MAPPED items whose target paths changed (e.g. after metadata fixes)."""
+    with _session() as session:
+        prof = _get_profile_or_fail(session, profile_name, as_json)
+        res = relink_changed_items(session, prof, dry_run=dry_run)
+        if as_json:
+            _emit_json(res)
+        else:
+            verb = "Would relink" if dry_run else "Relinked"
+            console.print(
+                f"[bold]{verb} '{res['profile']}':[/bold] checked={res['checked']}, "
+                f"unchanged={res['unchanged']}, relinked={res['relinked']}, conflicts={res['conflicts']}"
             )
 
 
