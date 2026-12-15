@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import asdict, dataclass
@@ -56,8 +57,49 @@ def _get_target_device_id(target_root_path: Path) -> Optional[int]:
     return os.stat(cur).st_dev
 
 
+def _file_sha256(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(chunk_size):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _describe_existing_target_conflict(
+    session: Session,
+    profile_id: int,
+    src_abs: Path,
+    dst_abs: Path,
+    target_rel: str,
+) -> str:
+    """Build an informative conflict message comparing source with the existing target."""
+    owner = session.exec(
+        select(TargetMapping).where(
+            TargetMapping.profile_id == profile_id,
+            TargetMapping.target_relative_path == target_rel,
+            TargetMapping.status == MappingStatus.APPLIED,
+        )
+    ).first()
+    owner_hint = ""
+    if owner is not None:
+        owner_sf = session.get(SourceFile, owner.source_file_id)
+        if owner_sf is not None:
+            owner_item = session.get(SourceItem, owner_sf.item_id)
+            if owner_item is not None:
+                owner_hint = f" (owned by item #{owner_item.id} '{owner_item.relative_path}')"
+
+    try:
+        src_size = src_abs.stat().st_size
+        dst_size = dst_abs.stat().st_size
+        if src_size == dst_size:
+            if src_size <= 64 * 1024 * 1024 and _file_sha256(src_abs) == _file_sha256(dst_abs):
+                return f"Identical content (same size & sha256) as existing target{owner_hint}; consider ignoring one"
+            return f"Probable duplicate (same size: {src_size} bytes) as existing target{owner_hint}; consider ignoring one"
+    except OSError:
+        pass
+
+    return f"Target path already exists on disk{owner_hint}"
 def _is_already_linked(src_abs: Path, dst_abs: Path, mode: LinkMode) -> bool:
-    """Check if dst_abs already points to src_abs under the given link mode."""
     if not os.path.lexists(dst_abs):
         return False
     if mode == LinkMode.HARDLINK:
@@ -123,7 +165,9 @@ def plan_item(
             reason = "Already linked"
         elif os.path.lexists(dst_abs):
             action = "CONFLICT"
-            reason = "Target path already exists on disk"
+            reason = _describe_existing_target_conflict(
+                session, profile.id, src_abs, dst_abs, target_rel  # type: ignore[arg-type]
+            )
 
         seen_targets.add(target_rel)
         op = PlannedOp(

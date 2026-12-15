@@ -186,6 +186,53 @@ def test_conflict_detected_when_target_already_exists(tmp_path: Path):
     assert ops[0].action == "CONFLICT"
 
 
+def test_duplicate_file_conflict_suggests_ignoring(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    dst_dir = tmp_path / "dst"
+    src_dir.mkdir()
+    dst_dir.mkdir()
+
+    (src_dir / "Book_Copy_1.m4b").write_bytes(b"identical-audio-payload")
+    (src_dir / "Book_Copy_2.m4b").write_bytes(b"identical-audio-payload")
+
+    engine = get_engine(tmp_path / "dup.db")
+    with Session(engine) as session:
+        r_src = Root(name="src", path=str(src_dir), root_type=RootType.SOURCE, device_id=os.stat(src_dir).st_dev)
+        r_dst = Root(name="dst", path=str(dst_dir), root_type=RootType.TARGET, device_id=os.stat(dst_dir).st_dev)
+        session.add(r_src)
+        session.add(r_dst)
+        session.commit()
+        session.refresh(r_src)
+        session.refresh(r_dst)
+
+        prof = Profile(
+            name="ab",
+            source_root_id=r_src.id,  # type: ignore[arg-type]
+            target_root_id=r_dst.id,  # type: ignore[arg-type]
+            link_mode=LinkMode.SYMLINK_RELATIVE,
+            naming_template="{Author}/{Title}/book.m4b",
+        )
+        session.add(prof)
+        session.commit()
+        session.refresh(prof)
+
+        scan_profile(session, prof)
+        items = session.exec(select(SourceItem).order_by(SourceItem.name)).all()
+        for it in items:
+            it.set_metadata({"Author": "Author", "Title": "Same Book"})
+            session.add(it)
+        session.commit()
+
+        apply_item(session, prof, items[0])
+        ops = plan_item(session, prof, items[1], persist=False)
+        assert len(ops) == 1
+        assert ops[0].action == "CONFLICT"
+        assert ops[0].reason is not None
+        assert "Identical content" in ops[0].reason
+        assert "consider ignoring one" in ops[0].reason
+        assert f"#{items[0].id}" in ops[0].reason
+
+
 def test_split_collection_item_and_rescan_idempotency(tmp_path: Path):
     src_dir = tmp_path / "src"
     dst_dir = tmp_path / "dst"
